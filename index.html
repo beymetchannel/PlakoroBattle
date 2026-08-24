@@ -745,6 +745,7 @@ function newPlayer(name) {
     committedBannedMoveIds: [],
     committedBannedMoveSourceName: "",
     charaDiceBlocked: false,
+    fixCharaDice: null,
     lastMoveFailed: false,
     committedLastMoveId: null,
     committedLastMoveFailed: false
@@ -775,6 +776,14 @@ function opponentKey(k) {
 }
 
 const app = document.getElementById("app");
+
+let lastModalSheetSignature = null;
+
+function getModalSheetSignature() {
+  const m = state.modal;
+  if (!m) return null;
+  return m.type + ":" + (m.playerKey || "") + ":" + (m.tempChar ? m.tempChar.id : "");
+}
 
 function renderBoard() {
   const board = document.createElement("div");
@@ -843,7 +852,11 @@ function render() {
   if (state.phase === "win") app.appendChild(renderWinOverlay());
   if (state.modal) app.appendChild(renderModal());
   const newSheet = app.querySelector(".modal-sheet");
-  if (newSheet) newSheet.scrollTop = prevScrollTop;
+  const newSheetSignature = getModalSheetSignature();
+  if (newSheet && newSheetSignature !== null && newSheetSignature === lastModalSheetSignature) {
+    newSheet.scrollTop = prevScrollTop;
+  }
+  lastModalSheetSignature = newSheetSignature;
 }
 
 function bothLocked() {
@@ -1185,6 +1198,15 @@ function renderSelectCard(key) {
   return card;
 }
 
+function charaDiceOrientationAllowed(ceOrientations, fix) {
+  if (!fix) return true;
+  const inFix = o => fix.orientations.includes(o);
+  if (fix.value === 1) {
+    return ceOrientations.some(inFix);
+  }
+  return ceOrientations.some(o => !inFix(o));
+}
+
 function isCharaColorConditionMet(effType, owner, opponent) {
   if (!effType || !owner || !opponent) return false;
   if (effType === "DAMAGE_EXTRA_DICE_MISS_ENEMY") {
@@ -1240,8 +1262,10 @@ function buildMoveCardInnerHTML(mv, dmgInfo, owner, opponent) {
   const dmgDiffSign = dmgDiff >= 0 ? "+" : "-";
   const dmgDiffLabel = `${dmgInfo.orig}${dmgDiffSign}${Math.abs(dmgDiff)}`;
   return `\n    <div class="mc-top" style="background-color:${typeBgColor(mv.type)}; background-image:url('image/BACK/back_${mv.type}.png'); background-size:cover; background-position:center;">\n      <div class="mc-top-row">\n        <div class="mc-typename">\n          <div class="mc-type-icon"><img src="image/ICON/${mv.type}.png" class="img-icon" alt="${mv.type}"></div>\n          <div class="mc-name-big">${mv.name}</div>\n        </div>\n        <div class="mc-right-stack">\n          <div class="mc-cost">${mv.cost.map(t => `<div class="cost-dot"><img src="image/ICON/${t}.png" class="img-icon" alt="${t}"></div>`).join("")}</div>\n          <div class="mc-dmg ${dmgClass}">${dmgInfo.display}${dmgInfo.mode !== "normal" ? `<span class="orig">(${dmgDiffLabel})</span>` : ""}</div>\n        </div>\n      </div>\n      ${mv.effect ? `<div class="mc-effect">${mv.effect}</div>` : ""}\n    </div>\n    <div class="mc-bottom">\n      ${mv.chara.map(ce => {
-    const highlight = isCharaColorConditionMet(ce.type, owner, opponent);
-    return `\n        <div class="mc-chara-row">\n          <div style="display:flex; gap:2px; flex-shrink:0;">\n            ${ce.orientations.map(ori => `<div class="oi"><img src="image/ICON/${ori}.png" class="img-icon" alt="${ori}"></div>`).join("")}\n          </div>\n          <div class="txt"${highlight ? ' style="color:#F5F842;"' : ''}>${ce.text}</div>\n        </div>`;
+    const blocked = !!(owner && owner.charaDiceBlocked) || !!(owner && owner.fixCharaDice && !charaDiceOrientationAllowed(ce.orientations, owner.fixCharaDice));
+    const highlight = !blocked && isCharaColorConditionMet(ce.type, owner, opponent);
+    const txtStyle = blocked ? ' style="color:rgba(255,255,255,.35);"' : highlight ? ' style="color:#F5F842;"' : '';
+    return `\n        <div class="mc-chara-row">\n          <div style="display:flex; gap:2px; flex-shrink:0;">\n            ${ce.orientations.map(ori => `<div class="oi"><img src="image/ICON/${ori}.png" class="img-icon" alt="${ori}"></div>`).join("")}\n          </div>\n          <div class="txt"${txtStyle}>${ce.text}</div>\n        </div>`;
   }).join("")}\n    </div>\n  `;
 }
 
@@ -1385,10 +1409,12 @@ function renderDiceOverlay() {
   btnList.appendChild(successOnlyBtn);
   mv.chara.forEach(ce => {
     const btn = document.createElement("button");
-    btn.className = "dr-chara-btn" + (!hasChara ? " chara-unavailable" : "");
-    const ceHighlight = isCharaColorConditionMet(ce.type, p, opp);
+    const allowedByFix = !p.fixCharaDice || charaDiceOrientationAllowed(ce.orientations, p.fixCharaDice);
+    const btnDisabled = !hasChara || !allowedByFix;
+    btn.className = "dr-chara-btn" + (btnDisabled ? " chara-unavailable" : "");
+    const ceHighlight = !btnDisabled && isCharaColorConditionMet(ce.type, p, opp);
     btn.innerHTML = `\n      <div class="dr-chara-btn-icons">\n        ${ce.orientations.map(ori => `<div class="oi"><img src="image/ICON/${ori}.png" class="img-icon" alt="${ori}"></div>`).join("")}\n      </div>\n      <div class="dr-chara-btn-text"${ceHighlight ? ' style="color:#F5F842;"' : ''}>${ce.text}</div>`;
-    if (hasChara) {
+    if (!btnDisabled) {
       btn.onclick = () => resolveTurn({
         kind: "chara",
         ce: ce,
@@ -1453,6 +1479,7 @@ function resolveTurn(result) {
   mover.diceMod = 0;
   mover.diceModBadges = [];
   mover.charaDiceBlocked = false;
+  mover.fixCharaDice = null;
   state.phase = "resolve";
   render();
   if (result.kind === "fail") {
@@ -1543,6 +1570,64 @@ function runEffectQueue(queue, idx, ctx, done) {
       if (success) ctx.dmgToOpp += eff.value;
       next();
     });
+    return;
+  }
+  const charaDiceComboEnemyMatch = /^DAMAGE_EXTRA_CHARADICE_(\d+)COMBO_ENEMY_(.+)$/.exec(eff.type);
+  if (charaDiceComboEnemyMatch) {
+    const n = parseInt(charaDiceComboEnemyMatch[1], 10);
+    const orientations = charaDiceComboEnemyMatch[2].split(',').map(s => s.trim()).filter(s => s !== "");
+    showCharaDiceComboEnemyPrompt(n, orientations, eff.value, ctx, successCount => {
+      ctx.dmgToOpp += successCount * eff.value;
+      next();
+    });
+    return;
+  }
+  const fixCharaSelectSelfMatch = /^FIX_CHARADICE_SELECT_SELF_(.+)$/.exec(eff.type);
+  if (fixCharaSelectSelfMatch) {
+    const orientations = fixCharaSelectSelfMatch[1].split(',').map(s => s.trim()).filter(s => s !== "");
+    showCharaDiceSelectPrompt(orientations, eff.value, ctx, "self", ori => {
+      ctx.mover.fixCharaDice = {
+        value: eff.value,
+        orientations: [ ori ]
+      };
+      pushDiceModBadge(ctx.mover, ctx.mv.name, ctx.mv.type);
+      next();
+    });
+    return;
+  }
+  const fixCharaSelectEnemyMatch = /^FIX_CHARADICE_SELECT_ENEMY_(.+)$/.exec(eff.type);
+  if (fixCharaSelectEnemyMatch) {
+    const orientations = fixCharaSelectEnemyMatch[1].split(',').map(s => s.trim()).filter(s => s !== "");
+    showCharaDiceSelectPrompt(orientations, eff.value, ctx, "enemy", ori => {
+      ctx.opp.fixCharaDice = {
+        value: eff.value,
+        orientations: [ ori ]
+      };
+      pushDiceModBadge(ctx.opp, ctx.mv.name, ctx.mv.type);
+      next();
+    });
+    return;
+  }
+  const fixCharaDiceEnemyMatch = /^FIX_CHARADICE_ENEMY_(.+)$/.exec(eff.type);
+  if (fixCharaDiceEnemyMatch) {
+    const orientations = fixCharaDiceEnemyMatch[1].split(',').map(s => s.trim()).filter(s => s !== "");
+    ctx.opp.fixCharaDice = {
+      value: eff.value,
+      orientations: orientations
+    };
+    pushDiceModBadge(ctx.opp, ctx.mv.name, ctx.mv.type);
+    next();
+    return;
+  }
+  const fixCharaDiceSelfMatch = /^FIX_CHARADICE_SELF_(.+)$/.exec(eff.type);
+  if (fixCharaDiceSelfMatch) {
+    const orientations = fixCharaDiceSelfMatch[1].split(',').map(s => s.trim()).filter(s => s !== "");
+    ctx.mover.fixCharaDice = {
+      value: eff.value,
+      orientations: orientations
+    };
+    pushDiceModBadge(ctx.mover, ctx.mv.name, ctx.mv.type);
+    next();
     return;
   }
   switch (eff.type) {
@@ -1747,6 +1832,40 @@ function showCharaDiceEnemyManualPrompt(orientations, effectValue, ctx, onPick) 
   const dmgInfo = computeDisplayDamage(ctx.mv, ctx.mover, ctx.opp);
   state.effectPrompt = {
     kind: "charaDiceEnemyManual",
+    orientations: orientations,
+    effectValue: effectValue,
+    mv: ctx.mv,
+    dmgInfo: dmgInfo,
+    mover: ctx.mover,
+    opp: ctx.opp,
+    onPick: onPick
+  };
+  state.phase = "effectPrompt";
+  render();
+}
+
+function showCharaDiceSelectPrompt(orientations, effectValue, ctx, target, onPick) {
+  const dmgInfo = computeDisplayDamage(ctx.mv, ctx.mover, ctx.opp);
+  state.effectPrompt = {
+    kind: "charaDiceSelect",
+    orientations: orientations,
+    effectValue: effectValue,
+    target: target,
+    mv: ctx.mv,
+    dmgInfo: dmgInfo,
+    mover: ctx.mover,
+    opp: ctx.opp,
+    onPick: onPick
+  };
+  state.phase = "effectPrompt";
+  render();
+}
+
+function showCharaDiceComboEnemyPrompt(n, orientations, effectValue, ctx, onPick) {
+  const dmgInfo = computeDisplayDamage(ctx.mv, ctx.mover, ctx.opp);
+  state.effectPrompt = {
+    kind: "charaDiceComboEnemy",
+    n: n,
     orientations: orientations,
     effectValue: effectValue,
     mv: ctx.mv,
@@ -2040,6 +2159,68 @@ function renderEffectPromptOverlay() {
     };
     btnRow.appendChild(failBtn);
     ov.appendChild(btnRow);
+  }
+  if (ep.kind === "charaDiceComboEnemy") {
+    const title = document.createElement("div");
+    title.className = "overlay-title";
+    const oriHtml = ep.orientations.map(ori => `<img src="image/ICON/${ori}.png" alt="${ori}" style="height:1em; width:1em; object-fit:contain; vertical-align:-0.15em; margin:0 1px;">`).join("");
+    title.innerHTML = `相手のキャラコロを${ep.n}回振って、${oriHtml}が出るたびに${ep.effectValue}ダメージ追加。`;
+    ov.appendChild(title);
+    const cardWrap = document.createElement("div");
+    cardWrap.style.cssText = "width:100%; max-width:300px; margin:10px auto 0;";
+    const card = document.createElement("div");
+    card.className = "move-card";
+    card.style.cssText = "cursor:default; pointer-events:none; min-height:172px;";
+    card.innerHTML = buildMoveCardInnerHTML(ep.mv, ep.dmgInfo, ep.mover, ep.opp);
+    cardWrap.appendChild(card);
+    ov.appendChild(cardWrap);
+    const grid = document.createElement("div");
+    grid.style.cssText = "display:flex; gap:10px; flex-wrap:wrap; justify-content:center; margin-top:14px;";
+    for (let n = 0; n <= ep.n; n++) {
+      const b = document.createElement("button");
+      b.className = "btn";
+      b.textContent = String(n);
+      b.onclick = () => {
+        const cb = ep.onPick;
+        state.effectPrompt = null;
+        state.phase = "resolve";
+        render();
+        cb(n);
+      };
+      grid.appendChild(b);
+    }
+    ov.appendChild(grid);
+  }
+  if (ep.kind === "charaDiceSelect") {
+    const title = document.createElement("div");
+    title.className = "overlay-title";
+    title.textContent = "このワザで出たキャラコロの向きを選択。";
+    ov.appendChild(title);
+    const cardWrap = document.createElement("div");
+    cardWrap.style.cssText = "width:100%; max-width:300px; margin:10px auto 0;";
+    const card = document.createElement("div");
+    card.className = "move-card";
+    card.style.cssText = "cursor:default; pointer-events:none; min-height:172px;";
+    card.innerHTML = buildMoveCardInnerHTML(ep.mv, ep.dmgInfo, ep.mover, ep.opp);
+    cardWrap.appendChild(card);
+    ov.appendChild(cardWrap);
+    const grid = document.createElement("div");
+    grid.style.cssText = "display:flex; gap:12px; flex-wrap:wrap; justify-content:center; margin-top:14px;";
+    ep.orientations.forEach(ori => {
+      const b = document.createElement("button");
+      b.className = "btn";
+      b.style.cssText = "width:56px; height:56px; padding:0; display:flex; align-items:center; justify-content:center;";
+      b.innerHTML = `<img src="image/ICON/${ori}.png" class="img-icon" alt="${ori}">`;
+      b.onclick = () => {
+        const cb = ep.onPick;
+        state.effectPrompt = null;
+        state.phase = "resolve";
+        render();
+        cb(ori);
+      };
+      grid.appendChild(b);
+    });
+    ov.appendChild(grid);
   }
   return ov;
 }
