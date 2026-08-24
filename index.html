@@ -746,6 +746,8 @@ function newPlayer(name) {
     committedBannedMoveSourceName: "",
     charaDiceBlocked: false,
     fixCharaDice: null,
+    charaDiceBlockedDisplay: undefined,
+    fixCharaDiceDisplay: undefined,
     lastMoveFailed: false,
     committedLastMoveId: null,
     committedLastMoveFailed: false
@@ -1225,6 +1227,11 @@ function isCharaColorConditionMet(effType, owner, opponent) {
     const n = parseInt(hpLowMatch[1], 10);
     return owner.hp <= n;
   }
+  const reduceTakenHpLowMatch = /^MOD_REDUCE_TAKEN_(\d+)HP_LOW$/.exec(effType);
+  if (reduceTakenHpLowMatch) {
+    const n = parseInt(reduceTakenHpLowMatch[1], 10);
+    return owner.hp <= n;
+  }
   return false;
 }
 
@@ -1262,7 +1269,9 @@ function buildMoveCardInnerHTML(mv, dmgInfo, owner, opponent) {
   const dmgDiffSign = dmgDiff >= 0 ? "+" : "-";
   const dmgDiffLabel = `${dmgInfo.orig}${dmgDiffSign}${Math.abs(dmgDiff)}`;
   return `\n    <div class="mc-top" style="background-color:${typeBgColor(mv.type)}; background-image:url('image/BACK/back_${mv.type}.png'); background-size:cover; background-position:center;">\n      <div class="mc-top-row">\n        <div class="mc-typename">\n          <div class="mc-type-icon"><img src="image/ICON/${mv.type}.png" class="img-icon" alt="${mv.type}"></div>\n          <div class="mc-name-big">${mv.name}</div>\n        </div>\n        <div class="mc-right-stack">\n          <div class="mc-cost">${mv.cost.map(t => `<div class="cost-dot"><img src="image/ICON/${t}.png" class="img-icon" alt="${t}"></div>`).join("")}</div>\n          <div class="mc-dmg ${dmgClass}">${dmgInfo.display}${dmgInfo.mode !== "normal" ? `<span class="orig">(${dmgDiffLabel})</span>` : ""}</div>\n        </div>\n      </div>\n      ${mv.effect ? `<div class="mc-effect">${mv.effect}</div>` : ""}\n    </div>\n    <div class="mc-bottom">\n      ${mv.chara.map(ce => {
-    const blocked = !!(owner && owner.charaDiceBlocked) || !!(owner && owner.fixCharaDice && !charaDiceOrientationAllowed(ce.orientations, owner.fixCharaDice));
+    const blockedFlag = owner ? (owner.charaDiceBlockedDisplay !== undefined ? owner.charaDiceBlockedDisplay : owner.charaDiceBlocked) : false;
+    const fixDice = owner ? (owner.fixCharaDiceDisplay !== undefined ? owner.fixCharaDiceDisplay : owner.fixCharaDice) : null;
+    const blocked = !!blockedFlag || !!(fixDice && !charaDiceOrientationAllowed(ce.orientations, fixDice));
     const highlight = !blocked && isCharaColorConditionMet(ce.type, owner, opponent);
     const txtStyle = blocked ? ' style="color:rgba(255,255,255,.35);"' : highlight ? ' style="color:#F5F842;"' : '';
     return `\n        <div class="mc-chara-row">\n          <div style="display:flex; gap:2px; flex-shrink:0;">\n            ${ce.orientations.map(ori => `<div class="oi"><img src="image/ICON/${ori}.png" class="img-icon" alt="${ori}"></div>`).join("")}\n          </div>\n          <div class="txt"${txtStyle}>${ce.text}</div>\n        </div>`;
@@ -1478,6 +1487,8 @@ function resolveTurn(result) {
   mover.bannedMoveSourceName = "";
   mover.diceMod = 0;
   mover.diceModBadges = [];
+  mover.charaDiceBlockedDisplay = mover.charaDiceBlocked;
+  mover.fixCharaDiceDisplay = mover.fixCharaDice;
   mover.charaDiceBlocked = false;
   mover.fixCharaDice = null;
   state.phase = "resolve";
@@ -1563,6 +1574,16 @@ function runEffectQueue(queue, idx, ctx, done) {
     next();
     return;
   }
+  const reduceTakenHpLowMatch = /^MOD_REDUCE_TAKEN_(\d+)HP_LOW$/.exec(eff.type);
+  if (reduceTakenHpLowMatch) {
+    const n = parseInt(reduceTakenHpLowMatch[1], 10);
+    if (ctx.mover.hp <= n) {
+      ctx.mover.incomingDamageMod = (ctx.mover.incomingDamageMod || 0) + eff.value;
+    }
+    next();
+    return;
+  }
+
   const charaDiceEnemyMatch = /^DAMAGE_EXTRA_CHARADICE_ENEMY_(.+)$/.exec(eff.type);
   if (charaDiceEnemyMatch) {
     const orientations = charaDiceEnemyMatch[1].split(',').map(s => s.trim()).filter(s => s !== "");
@@ -1914,6 +1935,8 @@ function proceedToAnimateWithCtx(ctx) {
       mover.committedBannedMoveSourceName = mover.bannedMoveSourceName;
       opp.committedBannedMoveIds = opp.bannedMoveIds;
       opp.committedBannedMoveSourceName = opp.bannedMoveSourceName;
+      mover.charaDiceBlockedDisplay = undefined;
+      mover.fixCharaDiceDisplay = undefined;
       state.turnPlayer = oppKey;
       state.turnCount++;
       state.selectedMove = null;
@@ -2164,7 +2187,7 @@ function renderEffectPromptOverlay() {
     const title = document.createElement("div");
     title.className = "overlay-title";
     const oriHtml = ep.orientations.map(ori => `<img src="image/ICON/${ori}.png" alt="${ori}" style="height:1em; width:1em; object-fit:contain; vertical-align:-0.15em; margin:0 1px;">`).join("");
-    title.innerHTML = `相手のキャラコロを${ep.n}回振って、${oriHtml}が出るたびに${ep.effectValue}ダメージ追加。`;
+    title.innerHTML = `相手のキャラコロを${ep.n}回振って、${oriHtml}が出た回数を選択`;
     ov.appendChild(title);
     const cardWrap = document.createElement("div");
     cardWrap.style.cssText = "width:100%; max-width:300px; margin:10px auto 0;";
